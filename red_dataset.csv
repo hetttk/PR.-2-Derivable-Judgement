@@ -1,0 +1,158 @@
+"""
+generate_dataset.py
+--------------------
+Generates a synthetic public-health survey dataset for the
+"Derivable Judgement" statistics project.
+
+The data is generated with deliberate, realistic relationships so that
+the hypothesis tests performed later (t-test, chi-square, ANOVA,
+correlation, etc.) return meaningful, interpretable results:
+
+- Smokers have a higher probability of diabetes than non-smokers.
+- BMI and blood pressure rise with age.
+- Higher BMI increases the probability of hypertension.
+- Older age groups have higher disease prevalence.
+- Age and BMI are positively correlated.
+- Exercise frequency reduces BMI / glucose slightly.
+
+Run:  python generate_dataset.py
+Output: health_records_dataset.csv (1500 rows)
+"""
+
+import numpy as np
+import pandas as pd
+import uuid
+from datetime import date, timedelta
+
+np.random.seed(42)
+
+N = 1500
+
+# ---------------------------------------------------------------
+# 1. Demographics
+# ---------------------------------------------------------------
+regions = np.random.choice(["North", "South", "East", "West"], size=N,
+                            p=[0.28, 0.27, 0.23, 0.22])
+
+gender = np.random.choice(["Male", "Female", "Other"], size=N,
+                           p=[0.48, 0.49, 0.03])
+
+age = np.clip(np.random.normal(45, 16, N).round().astype(int), 18, 90)
+
+def age_group(a):
+    if a <= 25:
+        return "18-25"
+    elif a <= 35:
+        return "26-35"
+    elif a <= 45:
+        return "36-45"
+    elif a <= 60:
+        return "46-60"
+    else:
+        return "60+"
+
+age_group_arr = np.array([age_group(a) for a in age])
+
+# ---------------------------------------------------------------
+# 2. Lifestyle habits
+# ---------------------------------------------------------------
+# Smoking probability rises slightly with age (up to a point)
+smoke_prob = np.clip(0.15 + (age - 18) * 0.003, 0.15, 0.42)
+smoking_status = np.array([
+    np.random.choice(["Smoker", "Non-Smoker", "Former Smoker"],
+                      p=[p, 1 - p - p * 0.5, p * 0.5])
+    for p in smoke_prob
+])
+
+exercise_frequency = np.random.choice(
+    ["Daily", "Weekly", "Rarely", "Never"], size=N,
+    p=[0.20, 0.33, 0.28, 0.19]
+)
+exercise_bonus = pd.Series(exercise_frequency).map(
+    {"Daily": -2.5, "Weekly": -1.0, "Rarely": 0.5, "Never": 1.5}
+).values
+
+# ---------------------------------------------------------------
+# 3. Physical measurements
+# ---------------------------------------------------------------
+# BMI increases mildly with age, decreases with exercise, random noise
+bmi = (22 + (age - 18) * 0.05 + exercise_bonus +
+       np.random.normal(0, 3.2, N))
+bmi = np.clip(bmi, 15, 45).round(1)
+
+# Weight derived loosely from BMI assuming an average height ~1.65m
+weight = np.clip((bmi * (1.65 ** 2)) + np.random.normal(0, 4, N), 40, 140).round().astype(int)
+
+# Blood pressure increases with age & BMI
+blood_pressure = (95 + (age - 18) * 0.35 + (bmi - 22) * 1.1 +
+                   np.random.normal(0, 8, N))
+blood_pressure = np.clip(blood_pressure, 85, 200).round(1)
+
+# Cholesterol increases mildly with age & BMI
+cholesterol_level = (150 + (age - 18) * 0.6 + (bmi - 22) * 1.8 +
+                      np.random.normal(0, 20, N))
+cholesterol_level = np.clip(cholesterol_level, 120, 320).round(1)
+
+# ---------------------------------------------------------------
+# 4. Disease outcomes (built from a logistic-style risk score)
+# ---------------------------------------------------------------
+smoke_effect = np.where(smoking_status == "Smoker", 1.1,
+                 np.where(smoking_status == "Former Smoker", 0.4, 0.0))
+
+diabetes_logit = (-6.0 + 0.045 * age + 0.11 * (bmi - 22) +
+                   0.9 * smoke_effect +
+                   np.random.normal(0, 0.6, N))
+diabetes_prob = 1 / (1 + np.exp(-diabetes_logit))
+diabetes = np.random.binomial(1, diabetes_prob).astype(bool)
+
+# Glucose level tied to diabetes status
+glucose_level = np.where(
+    diabetes,
+    np.random.normal(155, 25, N),
+    np.random.normal(95, 12, N)
+)
+glucose_level = np.clip(glucose_level, 70, 300).round(1)
+
+hyper_logit = (-5.5 + 0.05 * age + 0.09 * (bmi - 22) +
+               0.015 * (blood_pressure - 120) +
+               0.5 * smoke_effect +
+               np.random.normal(0, 0.6, N))
+hyper_prob = 1 / (1 + np.exp(-hyper_logit))
+hypertension = np.random.binomial(1, hyper_prob).astype(bool)
+
+# ---------------------------------------------------------------
+# 5. Visit date (random date in the last 2 years)
+# ---------------------------------------------------------------
+start_date = date(2023, 1, 1)
+visit_date = [start_date + timedelta(days=int(d)) for d in
+              np.random.randint(0, 900, N)]
+
+# ---------------------------------------------------------------
+# 6. Assemble dataframe
+# ---------------------------------------------------------------
+df = pd.DataFrame({
+    "record_id": [str(uuid.uuid4()) for _ in range(N)],
+    "age_group": age_group_arr,
+    "age": age,
+    "weight": weight,
+    "gender": gender,
+    "region": regions,
+    "smoking_status": smoking_status,
+    "exercise_frequency": exercise_frequency,
+    "bmi": bmi,
+    "blood_pressure": blood_pressure,
+    "diabetes": diabetes,
+    "hypertension": hypertension,
+    "cholesterol_level": cholesterol_level,
+    "glucose_level": glucose_level,
+    "visit_date": visit_date,
+})
+
+out_path = "health_records_dataset.csv"
+df.to_csv(out_path, index=False)
+print(f"Saved {len(df)} rows -> {out_path}")
+print(df.head())
+print("\nDiabetes prevalence by smoking status:")
+print(df.groupby("smoking_status")["diabetes"].mean())
+print("\nHypertension prevalence by age group:")
+print(df.groupby("age_group")["hypertension"].mean())
